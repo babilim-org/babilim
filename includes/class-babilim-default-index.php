@@ -1100,6 +1100,9 @@ final class Babilim_Default_Index {
 			}
 		}
 
+		if ( $deleted ) {
+			Babilim_Loader::invalidate_lang_dirs();
+		}
 		return $deleted;
 	}
 
@@ -1130,11 +1133,12 @@ final class Babilim_Default_Index {
 	 * @param array $record Manifest record.
 	 */
 	private function delete_record_files( array $record ): void {
-		foreach ( array_keys( $record['files'] ?? array() ) as $relative ) {
-			$this->fs->delete( Babilim_Paths::root() . '/' . $relative );
+		$deleted = false;
+		foreach ( array_merge( array_keys( $record['files'] ?? array() ), array_keys( $record['default_files'] ?? array() ) ) as $relative ) {
+			$deleted = $this->fs->delete( Babilim_Paths::root() . '/' . $relative ) || $deleted;
 		}
-		foreach ( array_keys( $record['default_files'] ?? array() ) as $relative ) {
-			$this->fs->delete( Babilim_Paths::root() . '/' . $relative );
+		if ( $deleted ) {
+			Babilim_Loader::invalidate_lang_dirs();
 		}
 	}
 

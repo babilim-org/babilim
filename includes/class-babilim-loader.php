@@ -53,12 +53,7 @@ final class Babilim_Loader {
 	private static $run_count = 0;
 
 	/**
-	 * The layers checked by load_translation_file()/lang_dir_for_domain()/
-	 * the JS filters, in priority order -- a site's own custom/ override
-	 * always wins over our babilim/ supplement, which in turn only ever
-	 * fills a gap left by a WordPress.org language pack or the
-	 * plugin/theme's own bundled translation. `%s` is 'plugins' or
-	 * 'themes'.
+	 * PHP translation layers in priority order, with `%s` set to 'plugins' or 'themes'.
 	 *
 	 * @var string[]
 	 */
@@ -122,12 +117,22 @@ final class Babilim_Loader {
 	private static $fs_probe_count = 0;
 
 	/**
-	 * Per-request memo of layer_messages(), keyed "{locale}\0{domain}".
-	 * Files do not change within a request, so no invalidation hook.
+	 * Per-request memo of decoded domain-wide catalogs, keyed by path.
 	 *
 	 * @var array<string,array<string,mixed>>
 	 */
 	private static $messages_cache = array();
+
+	/** @var array<string,string|false> Managed directory lookups for this request. */
+	private static $resolved_lang_dirs = array();
+
+	/**
+	 * A lookup interrupted by another filter may leave a hash until the next
+	 * handle or MD5 candidate, which clears or replaces it, respectively.
+	 *
+	 * @var array<string,string>
+	 */
+	private static $script_hashes = array();
 
 	/**
 	 * Registers the loading-layer hooks. Safe to call more than once --
@@ -181,7 +186,13 @@ final class Babilim_Loader {
 		self::$jit_dirs         = array();
 		self::$originals        = array();
 		self::$fs_probe_count   = 0;
+		self::invalidate_lang_dirs();
 		self::reset_messages_cache_for_tests();
+	}
+
+	/** Forget managed translation lookups after locale or file changes. */
+	public static function invalidate_lang_dirs(): void {
+		self::$resolved_lang_dirs = array();
 	}
 
 	/**
@@ -190,6 +201,7 @@ final class Babilim_Loader {
 	 */
 	public static function reset_messages_cache_for_tests(): void {
 		self::$messages_cache = array();
+		self::$script_hashes  = array();
 	}
 
 	/**
@@ -259,15 +271,19 @@ final class Babilim_Loader {
 			return $path;
 		}
 
+		$key = $domain . "\0" . $locale;
+		if ( isset( self::$resolved_lang_dirs[ $key ] ) ) {
+			return self::$resolved_lang_dirs[ $key ];
+		}
 		foreach ( self::LAYER_TYPES as $layer_template ) {
 			foreach ( self::KINDS as $kind ) {
 				$dir = Babilim_Paths::dir( sprintf( $layer_template, $kind ) );
 				if ( self::has_mo_or_l10n( "{$dir}/{$domain}-{$locale}" ) ) {
-					return trailingslashit( $dir );
+					return self::$resolved_lang_dirs[ $key ] = trailingslashit( $dir );
 				}
 			}
 		}
-		return $path;
+		return self::$resolved_lang_dirs[ $key ] = false;
 	}
 
 	/**
@@ -488,21 +504,9 @@ final class Babilim_Loader {
 	}
 
 	/**
-	 * `load_script_translation_file` filter: only ever substitutes our own
-	 * custom/ or babilim/ JSON file (custom winning over babilim) when
-	 * $file === false, i.e. core has exhausted every candidate of its own.
-	 *
-	 * WordPress core's load_script_textdomain() tries several candidate
-	 * paths in turn -- a plugin-supplied $path first, then
-	 * WP_LANG_DIR/plugins/{domain}-{locale}-{md5}.json (where a wp.org
-	 * JSON language pack lands) -- applying this filter to each one and
-	 * stopping at the first candidate that survives as non-false and
-	 * readable. Substituting on an unreadable-but-non-false candidate
-	 * would pre-empt every later candidate, including one of core's own
-	 * that actually is readable -- so any $file that isn't false, readable
-	 * or not, is returned unchanged and core moves on to try its next
-	 * candidate itself. Layering our own content over whatever core
-	 * eventually reads happens separately, in load_script_translations().
+	 * Remember the script hash from core's file candidates. A terminal false
+	 * may also mean core could not determine a relative path. Supply a
+	 * package file only if the current lookup reached a hashed candidate.
 	 *
 	 * @param string|false $file   The file WordPress core resolved, or false.
 	 * @param string       $handle Script handle.
@@ -511,13 +515,26 @@ final class Babilim_Loader {
 	 */
 	public static function load_script_translation_file( $file, string $handle, string $domain ) {
 		try {
-			if ( false !== $file ) {
+			$locale = determine_locale();
+			$key    = $locale . "\0" . $domain . "\0" . $handle;
+			if ( ! Babilim_Paths::is_safe_name( $domain ) || ! Babilim_Paths::is_safe_locale( $locale ) || ! self::root_exists() ) {
+				unset( self::$script_hashes[ $key ] );
 				return $file;
 			}
-			$path = self::find_script_layer_file( $domain );
-			if ( null !== $path ) {
-				return $path;
+			$base = $domain . '-' . $locale;
+			if ( false !== $file ) {
+				$name = basename( str_replace( '\\', '/', $file ) );
+				if ( $base . '-' . $handle . '.json' === $name ) {
+					unset( self::$script_hashes[ $key ] );
+				} elseif ( preg_match( '/^' . preg_quote( $base, '/' ) . '-([0-9a-f]{32})\.json$/D', $name, $match ) ) {
+					self::$script_hashes[ $key ] = $match[1];
+				}
+				// A registry-provided Babilim directory must not preempt the language pack.
+				return self::is_own_script_file( $file ) ? false : $file;
 			}
+			$hash = self::$script_hashes[ $key ] ?? null;
+			unset( self::$script_hashes[ $key ] );
+			return null === $hash ? false : ( self::find_script_layer_file( $base . '-' . $hash . '.json' ) ?? false );
 		} catch ( \Throwable $e ) {
 			self::log_error( $e );
 		}
@@ -525,60 +542,62 @@ final class Babilim_Loader {
 	}
 
 	/**
-	 * `load_script_translations` filter: merges our own custom/ and
-	 * babilim/ JSON catalogs' messages on top of whatever $translations
-	 * already carries (ours winning on a colliding msgid). The one
-	 * exception is the `""` header entry (domain + plural-forms): core's
-	 * own header is kept whenever core has one, and ours is only used as
-	 * a fallback when core's catalog carries none at all -- unlike an
-	 * ordinary msgid, the header isn't really "our" string to win.
+	 * Merge the script's package and core messages and limit domain-wide
+	 * layers to known keys. Preserve core's header and re-encode only when supplying Babilim content.
 	 *
-	 * WordPress core passes this filter the *raw JSON string* it read
-	 * from the script translation file, not a decoded array -- it's
-	 * re-encoded and handed to the browser exactly as returned here. A
-	 * string input is decoded, merged, and re-encoded with
-	 * wp_json_encode(); a caller that already passes a decoded array
-	 * (as our own tests using $ours directly do) gets an array back the
-	 * same way, so this never forces a shape change the caller didn't
-	 * already use.
-	 *
-	 * The Jed catalog's messages live under `locale_data.messages` in the
-	 * common case, but some catalogs key them by the text domain itself
-	 * (`locale_data.{$domain}`) instead -- both shapes are merged into,
-	 * matching whichever one $translations already uses.
-	 *
-	 * @param mixed|false  $translations Raw JSON string (as WordPress core
-	 *                                   passes) or already-decoded array, or false.
+	 * @param string|false $translations Raw JSON read by WordPress.
 	 * @param string|false $file        The file that was loaded, or false.
 	 * @param string       $handle      Script handle.
 	 * @param string       $domain      Text domain.
-	 * @return mixed|false
+	 * @return string|false
 	 */
 	public static function load_script_translations( $translations, $file, string $handle, string $domain ) {
 		try {
-			$ours = self::layer_messages( $domain );
-			if ( empty( $ours ) ) {
+			$locale = determine_locale();
+			$lookup = $locale . "\0" . $domain . "\0" . $handle;
+			$hash   = self::$script_hashes[ $lookup ] ?? null;
+			unset( self::$script_hashes[ $lookup ] );
+			if ( ! Babilim_Paths::is_safe_name( $domain ) || ! Babilim_Paths::is_safe_locale( $locale ) || ! self::root_exists() ) {
 				return $translations;
 			}
-
-			$decoded = is_string( $translations ) ? json_decode( $translations, true ) : $translations;
-			if ( ! is_array( $decoded ) ) {
+			$decoded = is_string( $translations ) ? json_decode( $translations ) : null;
+			$own     = is_string( $file ) && self::is_own_script_file( $file );
+			$base    = $domain . '-' . $locale;
+			$package = array();
+			if ( $own ) {
+				if ( ! preg_match( '/^' . preg_quote( $base, '/' ) . '-[0-9a-f]{32}\.json$/D', basename( $file ) )
+					|| ! in_array( dirname( $file ), array( Babilim_Paths::dir( 'plugins' ), Babilim_Paths::dir( 'themes' ) ), true ) ) {
+					return false;
+				}
+				$package = self::script_messages( $decoded );
+				if ( false === $package ) {
+					return false;
+				}
+				$decoded->locale_data = (object) array( 'messages' => (object) $package );
+			}
+			if ( ! $decoded instanceof \stdClass ) {
 				return $translations;
 			}
-
-			$locale_data = is_array( $decoded['locale_data'] ?? null ) ? $decoded['locale_data'] : array();
-			$key         = self::messages_key( $locale_data, $domain );
-			$core        = is_array( $locale_data[ $key ] ?? null ) ? $locale_data[ $key ] : array();
-
-			$merged = $ours + $core;
-			if ( array_key_exists( '', $core ) ) {
-				$merged[''] = $core[''];
+			if ( ( $decoded->locale_data ?? null ) instanceof \stdClass ) {
+				$key  = isset( $decoded->locale_data->{$domain} ) ? $domain : 'messages';
+				$core = $own ? array() : (array) ( $decoded->locale_data->{$key} ?? array() );
+				if ( ! $own && null !== $hash ) {
+					$path    = self::find_script_layer_file( $base . '-' . $hash . '.json' );
+					$package = null === $path ? array() : self::read_script_messages( $path );
+				}
+				$overlay = ( $package ?: array() ) + self::layer_messages( '%s', $domain, $locale, $core );
+				$custom  = self::layer_messages( 'custom/%s', $domain, $locale, $overlay + $core );
+				if ( ! $own && ! $overlay && ! $custom ) {
+					return $translations;
+				}
+				$merged = $custom + $overlay + $core;
+				if ( array_key_exists( '', $core ) ) {
+					$merged[''] = $core[''];
+				}
+				$decoded->locale_data->{$key} = (object) $merged;
+				$encoded                     = wp_json_encode( $decoded, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP );
+				return false === $encoded && ! $own ? $translations : $encoded;
 			}
-
-			$locale_data[ $key ]     = $merged;
-			$decoded['locale_data'] = $locale_data;
-
-			return is_string( $translations ) ? wp_json_encode( $decoded, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP ) : $decoded;
 		} catch ( \Throwable $e ) {
 			self::log_error( $e );
 			self::report_failure( 'loader.script_translations' );
@@ -587,97 +606,77 @@ final class Babilim_Loader {
 	}
 
 	/**
-	 * Which key under `locale_data` a Jed catalog keeps its messages in:
-	 * `messages` when present, else the domain name itself (see
-	 * load_script_translations()'s docblock), defaulting to `messages`
-	 * when the catalog has neither yet (a fresh key to merge ours into).
+	 * The first readable package file for the validated script filename.
 	 *
-	 * @param array<string,mixed> $locale_data Decoded `locale_data` object.
-	 * @param string              $domain      Text domain.
-	 * @return string
-	 */
-	private static function messages_key( array $locale_data, string $domain ): string {
-		if ( isset( $locale_data['messages'] ) ) {
-			return 'messages';
-		}
-		if ( isset( $locale_data[ $domain ] ) ) {
-			return $domain;
-		}
-		return 'messages';
-	}
-
-	/**
-	 * The first readable custom/babilim JSON file for $domain at the
-	 * current locale, in priority order, or null if we have none.
-	 *
-	 * @param string $domain Text domain.
+	 * @param string $filename Script catalog filename.
 	 * @return string|null
 	 */
-	private static function find_script_layer_file( string $domain ): ?string {
-		if ( ! Babilim_Paths::is_safe_name( $domain ) || ! self::root_exists() ) {
-			return null;
-		}
-		$locale = determine_locale();
-		if ( ! Babilim_Paths::is_safe_locale( $locale ) ) {
-			return null;
-		}
-
-		foreach ( self::LAYER_TYPES as $layer_template ) {
-			foreach ( self::KINDS as $kind ) {
-				$candidate = Babilim_Paths::file( sprintf( $layer_template, $kind ), $domain, $locale, 'json' );
-				if ( self::probe_is_readable( $candidate ) ) {
-					return $candidate;
-				}
+	private static function find_script_layer_file( string $filename ): ?string {
+		foreach ( self::KINDS as $kind ) {
+			$candidate = Babilim_Paths::dir( $kind ) . '/' . $filename;
+			if ( self::probe_is_readable( $candidate ) ) {
+				return $candidate;
 			}
 		}
 		return null;
 	}
 
 	/**
-	 * Every custom/babilim JSON layer's `locale_data.messages` for
-	 * $domain at the current locale, merged with custom winning over
-	 * babilim. Empty if we have neither. (Our own catalogs always use
-	 * the `messages` key -- only the *core* catalog we merge onto, in
-	 * load_script_translations(), might use the domain-keyed shape.)
+	 * Look up only this script's keys in a cached domain-wide catalog.
 	 *
-	 * @param string $domain Text domain.
-	 * @return array<string,mixed>
+	 * @param string                  $layer  Layer directory template.
+	 * @param string                  $domain Text domain.
+	 * @param string                  $locale Locale code.
+	 * @param array<int|string,mixed> $keys   Script messages to look up.
+	 * @return array<int|string,mixed>
 	 */
-	private static function layer_messages( string $domain ): array {
-		if ( ! Babilim_Paths::is_safe_name( $domain ) ) {
-			return array();
-		}
-		$locale = determine_locale();
-		if ( ! Babilim_Paths::is_safe_locale( $locale ) ) {
-			return array();
-		}
-
-		// No root directory: nothing at all, remembered or not.
-		if ( ! self::root_exists() ) {
-			return array();
-		}
-		$cache_key = $locale . "\0" . $domain;
-		if ( isset( self::$messages_cache[ $cache_key ] ) ) {
-			return self::$messages_cache[ $cache_key ];
-		}
-
+	private static function layer_messages( string $layer, string $domain, string $locale, array $keys ): array {
+		unset( $keys[''] );
 		$messages = array();
-		foreach ( self::LAYER_TYPES as $layer_template ) {
-			foreach ( self::KINDS as $kind ) {
-				$candidate = Babilim_Paths::file( sprintf( $layer_template, $kind ), $domain, $locale, 'json' );
-				if ( ! self::probe_is_readable( $candidate ) ) {
-					continue;
-				}
-				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- a plain read of a local translation file on a hot loading path, as WordPress core's own JSON translation loader does; no WP_Filesystem set-up is possible here.
-				$decoded        = json_decode( (string) file_get_contents( $candidate ), true );
-				$layer_messages = $decoded['locale_data']['messages'] ?? null;
-				if ( is_array( $layer_messages ) ) {
-					$messages = $messages + $layer_messages;
+		if ( ! $keys ) {
+			return $messages;
+		}
+		foreach ( self::KINDS as $kind ) {
+			$path = Babilim_Paths::file( sprintf( $layer, $kind ), $domain, $locale, 'json' );
+			if ( ! isset( self::$messages_cache[ $path ] ) ) {
+				self::$messages_cache[ $path ] = self::probe_is_readable( $path ) ? ( self::read_script_messages( $path ) ?: array() ) : array();
+			}
+			foreach ( $keys as $msgid => $unused ) {
+				if ( ! isset( $messages[ $msgid ] ) && isset( self::$messages_cache[ $path ][ $msgid ] ) ) {
+					$messages[ $msgid ] = self::$messages_cache[ $path ][ $msgid ];
 				}
 			}
 		}
-		self::$messages_cache[ $cache_key ] = $messages;
 		return $messages;
+	}
+
+	/** Whether core is trying to read a candidate from our own tree. */
+	private static function is_own_script_file( string $file ): bool {
+		return 0 === strpos( str_replace( '\\', '/', $file ), str_replace( '\\', '/', Babilim_Paths::root() ) . '/' );
+	}
+
+	/** @return array<string,mixed>|false */
+	private static function read_script_messages( string $path ) {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Local read on the same hot path as WordPress core's JSON loader.
+		return self::script_messages( json_decode( (string) file_get_contents( $path ) ) );
+	}
+
+	/** @return array<string,mixed>|false */
+	private static function script_messages( $decoded ) {
+		$messages = $decoded->locale_data->messages ?? null;
+		if ( $messages instanceof \stdClass ) {
+			$entries = (array) $messages;
+			foreach ( $entries as $msgid => $forms ) {
+				$valid = '' === $msgid ? $forms instanceof \stdClass : is_array( $forms ) && count( array_filter( $forms, 'is_string' ) ) === count( $forms );
+				if ( ! $valid ) {
+					self::log_error( new \UnexpectedValueException( 'Invalid script translation messages.' ) );
+					return false;
+				}
+			}
+			return $entries;
+		}
+		self::log_error( new \UnexpectedValueException( 'Missing script translation messages object.' ) );
+		return false;
 	}
 
 	/**
@@ -698,6 +697,7 @@ final class Babilim_Loader {
 	 * @param string|null $locale Locale code, or null to use the current one.
 	 */
 	public static function load_default_supplements( $locale = null ): void {
+		self::invalidate_lang_dirs();
 		try {
 			$locale ??= determine_locale();
 			if ( ! Babilim_Paths::is_safe_locale( $locale ) ) {

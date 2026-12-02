@@ -4,7 +4,7 @@ Tags: translation, language pack, automatic translation, localization, i18n
 Requires at least: 6.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.2.2
+Stable tag: 2.2.3
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -112,6 +112,9 @@ Paddle Privacy Policy: https://www.paddle.com/legal/privacy
 
 == Changelog ==
 
+= 2.2.3 =
+* Fixed: each script now receives only its own translations, preventing memory exhaustion on block editor and checkout pages that load many scripts.
+
 = 2.2.2 =
 * The translation editor now opens large plugins such as WooCommerce on sites with a 256 MB memory limit.
 
@@ -124,17 +127,12 @@ Paddle Privacy Policy: https://www.paddle.com/legal/privacy
 * New: optionally share your edits with Babilim.
 * New: for a WordPress.org plugin or theme that ships no translation template, enable Babilim, then get its text list and edit it.
 
-= 2.1.0 =
-* New editor layout: the string list on top and the editing area below, each scrolling on its own.
-* Edit several strings, then press Save once. Until then every edit is kept as a draft.
-* Problems show while you edit; a draft with a problem is not published.
-* New filters, a wider search and sorting.
-* After an update your changes move to the new version; changed originals wait under "Needs review".
-* New name: Babilim – Auto Translation & Language Packs.
-
 Older versions are listed in changelog.txt.
 
 == Upgrade Notice ==
+
+= 2.2.3 =
+Until a plugin or theme gets its next translation update, existing installs get Babilim JavaScript translations only for strings in WordPress.org or bundled catalogs. Your JavaScript edits show only if the script's WordPress.org, bundled, or updated Babilim catalog already contains that string.
 
 = 2.2.2 =
 Improves memory use when editing translations for large plugins and themes. No action needed.

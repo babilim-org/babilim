@@ -4,7 +4,7 @@
  * supplies each translation -- the data behind the editor's string list.
  *
  * What it does: unions every string found in (1) the Babilim build installed
- * for the locale (`.mo`, merged script `.json`, and the build's `.po` kept in
+ * for the locale (`.mo`, per-script or legacy `.json`, and the build's `.po` kept in
  * `_versions/`), (2) the WordPress.org language pack in WP_LANG_DIR, and
  * (3) the files the component ships (`*.pot`, `.po`, `.mo`), keyed by
  * Babilim_Translation_Search::ref(). For each string the effective source is
@@ -263,9 +263,15 @@ final class Babilim_String_Catalog {
 		// 1. Babilim's own build.
 		$babilim_dir = Babilim_Paths::dir( $dir_type );
 		$listing     = $this->names( $babilim_dir );
+		$json        = '/^' . preg_quote( $name, '/' ) . '-[0-9a-f]{32}\.json$/D';
 		foreach ( array( 'mo', 'json' ) as $ext ) {
 			if ( in_array( $name . '.' . $ext, $listing, true ) ) {
 				$layers[] = array( 'babilim', $babilim_dir . '/' . $name . '.' . $ext, $ext );
+			}
+		}
+		foreach ( $listing as $file ) {
+			if ( 1 === preg_match( $json, $file ) ) {
+				$layers[] = array( 'babilim', $babilim_dir . '/' . $file, 'json' );
 			}
 		}
 		if ( '' !== $build_id ) {
@@ -286,7 +292,6 @@ final class Babilim_String_Catalog {
 					$layers[] = array( 'wporg', $pack_dir . '/' . $name . '.' . $ext, 'l10n.php' === $ext ? 'php' : $ext );
 				}
 			}
-			$json = '/^' . preg_quote( $name, '/' ) . '-[0-9a-f]{32}\.json$/D';
 			foreach ( $listing as $file ) {
 				if ( 1 === preg_match( $json, $file ) ) {
 					$layers[] = array( 'wporg', $pack_dir . '/' . $file, 'json' );

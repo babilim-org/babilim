@@ -392,12 +392,12 @@ final class Babilim_Installer {
 		$kind_dir = $this->kind_dir( $kind );
 		$names    = $this->target_domains( $text_domain, $expected_manifest );
 
-		$conflict = $this->served_files_owned_elsewhere( $kind, $slug, $kind_dir, $names, $locale );
+		$classified = $this->classify_entries( $extracted, $names, $slug, $locale );
+		$declared   = array_intersect_key( $classified['main'], (array) ( $expected_manifest['files'] ?? array() ) );
+		$conflict   = $this->served_files_owned_elsewhere( $kind, $slug, $kind_dir, $names, $locale, array_keys( $declared ) );
 		if ( null !== $conflict ) {
 			return $conflict;
 		}
-
-		$classified = $this->classify_entries( $extracted, $names, $slug, $locale );
 
 		$verified = $this->verify_against_expected( $classified, $expected_manifest );
 		if ( $verified->is_error() ) {
@@ -879,6 +879,9 @@ final class Babilim_Installer {
 	 * @param bool $keep_custom Whether to leave `custom/` alone.
 	 */
 	public function remove_managed_tree( bool $keep_custom ): void {
+		if ( class_exists( Babilim_Loader::class, false ) ) {
+			Babilim_Loader::invalidate_lang_dirs();
+		}
 		$root = Babilim_Paths::root();
 		try {
 			$names = $this->fs->list( $root );
@@ -1024,15 +1027,23 @@ final class Babilim_Installer {
 	 * @param string   $kind_dir 'plugins'|'themes'.
 	 * @param string[] $names    Every text domain this install serves.
 	 * @param string   $locale   Locale code.
+	 * @param string[] $filenames Classified package filenames.
 	 * @return Babilim_Result|null An error Result, or null if no conflict.
 	 */
-	private function served_files_owned_elsewhere( string $kind, string $slug, string $kind_dir, array $names, string $locale ): ?Babilim_Result {
+	private function served_files_owned_elsewhere( string $kind, string $slug, string $kind_dir, array $names, string $locale, array $filenames ): ?Babilim_Result {
 		if ( ! $this->manifest->is_available() ) {
 			return Babilim_Result::error( 'manifest_unavailable', sprintf( /* translators: %s: the technical reason the manifest is unavailable. */ __( 'Manifest unavailable: %s', 'babilim' ), (string) $this->manifest->unavailable_reason() ) );
 		}
 		foreach ( $names as $name ) {
-			foreach ( array( 'mo', 'l10n.php', 'json' ) as $extension ) {
-				$relative = $kind_dir . '/' . $name . '-' . $locale . '.' . $extension;
+			$base    = $name . '-' . $locale;
+			$targets = array( $base . '.mo', $base . '.l10n.php', $base . '.json' );
+			foreach ( $filenames as $filename ) {
+				if ( 1 === preg_match( '/^' . preg_quote( $base, '/' ) . '-[0-9a-f]{32}\.json$/D', $filename ) ) {
+					$targets[] = $filename;
+				}
+			}
+			foreach ( $targets as $filename ) {
+				$relative = $kind_dir . '/' . $filename;
 				$owner    = $this->manifest->owner_of( $relative );
 				if ( null === $owner ) {
 					continue;
@@ -1256,9 +1267,8 @@ final class Babilim_Installer {
 	 * against $expected_manifest['entries']), transforms it to
 	 * `.l10n.php` and re-parses that, checking the two counts match.
 	 * For the default fragment's own `.mo` (if any): checks its entry
-	 * count against $expected_manifest['default_domain_entries']. Also
-	 * merges every `{name}-{locale}-{md5}.json` script catalog for a
-	 * given name into one staged `{name}-{locale}.json`.
+	 * count against $expected_manifest['default_domain_entries'].
+	 * Adds each verified per-script JSON to the serving plan unchanged.
 	 *
 	 * @param string $staging     Staging directory.
 	 * @param array  $names       Every target text domain name.
@@ -1322,22 +1332,10 @@ final class Babilim_Installer {
 				$main_served[ $php_filename ] = $php_path;
 			}
 
-			$json_group = array();
-			foreach ( $main as $filename => $bytes ) {
+			foreach ( array_keys( $main ) as $filename ) {
 				if ( 1 === preg_match( '/^' . preg_quote( $name . '-' . $locale, '/' ) . '-[0-9a-f]{32}\.json$/D', $filename ) ) {
-					$json_group[ $filename ] = $bytes;
+					$main_served[ $filename ] = $staging . '/' . $filename;
 				}
-			}
-			if ( ! empty( $json_group ) ) {
-				ksort( $json_group, SORT_STRING );
-				$merged_bytes   = self::merge_script_catalogs( $json_group );
-				$served_filename = $name . '-' . $locale . '.json';
-				$staged_path      = $staging . '/_scriptmerge__' . $served_filename;
-				if ( ! $this->fs->put( $staged_path, $merged_bytes ) ) {
-					return Babilim_Result::error( 'staging_write_failed', sprintf( /* translators: %s: the filename that failed to stage. */ __( 'Could not stage %s', 'babilim' ), $served_filename ), array( 'written' => $written ) );
-				}
-				$written[]                         = $staged_path;
-				$main_served[ $served_filename ]   = $staged_path;
 			}
 		}
 
@@ -1368,57 +1366,6 @@ final class Babilim_Installer {
 				'default_served' => $default_served,
 			)
 		);
-	}
-
-	/**
-	 * Merges several Jed-format script catalogs (each already verified
-	 * bytes) into one: `locale_data.messages` is the union of every
-	 * catalog's own messages, keys merged in the given (sorted-filename)
-	 * order with the first occurrence winning; the `""` header entry
-	 * comes from the first catalog that has one.
-	 *
-	 * @param array<string,string> $sorted_json_group filename => raw JSON bytes, sorted by filename.
-	 * @return string Merged JSON bytes.
-	 */
-	private static function merge_script_catalogs( array $sorted_json_group ): string {
-		$merged_messages = array();
-		$header          = null;
-		$first           = null;
-
-		foreach ( $sorted_json_group as $bytes ) {
-			$decoded = json_decode( $bytes, true );
-			if ( null === $first ) {
-				$first = $decoded;
-			}
-			$messages = $decoded['locale_data']['messages'] ?? array();
-			if ( null === $header && array_key_exists( '', $messages ) ) {
-				$header = $messages[''];
-			}
-			unset( $messages[''] );
-			$merged_messages += $messages;
-		}
-
-		if ( null !== $header ) {
-			$merged_messages = array( '' => $header ) + $merged_messages;
-		}
-
-		// WP-CLI `make-json` (and wp.org language packs) always write
-		// the literal string "messages" as the top-level `domain` --
-		// never the component's actual text domain -- and
-		// `locale_data.messages` is the one key the loader
-		// ever reads. The removed `unset( $out['locale_data'][ $out['domain']
-		// ?? '' ] )` line used to run *after* `messages` was written
-		// above and, against that real shape, deleted `locale_data.messages`
-		// itself -- every merged translation silently vanished. Fix:
-		// never touch `locale_data` beyond setting `messages`, and pin
-		// `domain` to the one value the loader (and everyone else) can
-		// rely on rather than trusting whatever the first catalog
-		// happened to carry.
-		$out                            = is_array( $first ) ? $first : array();
-		$out['domain']                  = 'messages';
-		$out['locale_data']['messages'] = $merged_messages;
-
-		return (string) wp_json_encode( $out, JSON_UNESCAPED_UNICODE );
 	}
 
 	/**
@@ -1848,6 +1795,7 @@ final class Babilim_Installer {
 	 * @param string $dir Directory whose cached lookup to invalidate.
 	 */
 	public static function invalidate_cache_for_dir( string $dir ): void {
+		Babilim_Loader::invalidate_lang_dirs();
 		if ( function_exists( 'wp_cache_delete' ) ) {
 			wp_cache_delete( md5( trailingslashit( $dir ) ), 'translation_files' );
 		}
