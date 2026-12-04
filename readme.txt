@@ -39,6 +39,10 @@ No API key, no per-word bills.
 
 Search a plugin's or theme's strings and rewrite them in the built-in editor. The original and its placeholders stay intact, and **your edits survive plugin, theme and translation updates.**
 
+= Let AI agents edit your translations =
+
+On WordPress 6.9 and later, AI agents can find strings, change one translation or switch an edit off through the Abilities API, with the same permission as the built-in editor.
+
 = Bring your Loco Translate work with you =
 
 Already translated with Loco Translate? Import those translations in a few clicks. The import runs on your site.
@@ -90,6 +94,12 @@ Your own changes come first: the ones you make in the editor, and files you plac
 = What happens when I deactivate or delete the plugin? =
 
 Deactivating stops the scheduled checks and leaves the installed files in place. Deleting removes Babilim's settings and files but by default keeps your edits, your `custom/` files and the site's registration, so a reinstall picks up where you left off.
+
+= Can AI agents use Babilim? =
+
+Yes, on WordPress 6.9 and later. Babilim registers its abilities with the Abilities API, so an AI agent or tool connected to your site (for example through the MCP Adapter or Novamira) can find strings, change one translation and switch an edit off.
+
+It acts as the user it is connected as, and only administrators can use these abilities, as in the built-in editor. On sites with Novamira, agents can also read a short guide to Babilim.
 
 = Where do I get help or report a wrong translation? =
 
