@@ -534,7 +534,11 @@ final class Babilim_Loader {
 			}
 			$hash = self::$script_hashes[ $key ] ?? null;
 			unset( self::$script_hashes[ $key ] );
-			return null === $hash ? false : ( self::find_script_layer_file( $base . '-' . $hash . '.json' ) ?? false );
+			if ( null === $hash ) {
+				return false;
+			}
+			// This script's own Babilim file, else the site's own file for it (so core still calls the data filter).
+			return self::find_script_layer_file( $base . '-' . $hash . '.json' ) ?? self::find_script_layer_file( $base . '-' . $hash . '.json', 'custom/' ) ?? false;
 		} catch ( \Throwable $e ) {
 			self::log_error( $e );
 		}
@@ -564,16 +568,30 @@ final class Babilim_Loader {
 			$own     = is_string( $file ) && self::is_own_script_file( $file );
 			$base    = $domain . '-' . $locale;
 			$package = array();
+			$site    = array(); // The site's own per-script file: every key counts.
+			$site_header = null;
+			$is_site     = false;
 			if ( $own ) {
-				if ( ! preg_match( '/^' . preg_quote( $base, '/' ) . '-[0-9a-f]{32}\.json$/D', basename( $file ) )
-					|| ! in_array( dirname( $file ), array( Babilim_Paths::dir( 'plugins' ), Babilim_Paths::dir( 'themes' ) ), true ) ) {
+				$dir   = dirname( $file );
+				$mine  = array( Babilim_Paths::dir( 'plugins' ), Babilim_Paths::dir( 'themes' ) );
+				$sites = array( Babilim_Paths::dir( 'custom/plugins' ), Babilim_Paths::dir( 'custom/themes' ) );
+				if ( ! preg_match( '/^' . preg_quote( $base, '/' ) . '-([0-9a-f]{32})\.json$/D', basename( $file ), $match )
+					|| ! in_array( $dir, array_merge( $mine, $sites ), true ) ) {
 					return false;
 				}
-				$package = self::script_messages( $decoded );
-				if ( false === $package ) {
+				$hash   = $match[1];
+				$is_site = in_array( $dir, $sites, true );
+				$parsed = self::script_messages( $decoded );
+				if ( false === $parsed ) {
 					return false;
 				}
-				$decoded->locale_data = (object) array( 'messages' => (object) $package );
+				if ( $is_site ) {
+					self::$messages_cache[ $file ] = $parsed;
+				} else {
+					$package = $parsed;
+				}
+				// Only the messages of our own file are printed, never its other top-level keys.
+				$decoded = (object) array( 'locale_data' => (object) array( 'messages' => (object) array() ) );
 			}
 			if ( ! $decoded instanceof \stdClass ) {
 				return $translations;
@@ -581,18 +599,27 @@ final class Babilim_Loader {
 			if ( ( $decoded->locale_data ?? null ) instanceof \stdClass ) {
 				$key  = isset( $decoded->locale_data->{$domain} ) ? $domain : 'messages';
 				$core = $own ? array() : (array) ( $decoded->locale_data->{$key} ?? array() );
-				if ( ! $own && null !== $hash ) {
-					$path    = self::find_script_layer_file( $base . '-' . $hash . '.json' );
-					$package = null === $path ? array() : self::read_script_messages( $path );
+				if ( null !== $hash ) {
+					if ( ! $own ) {
+						$path    = self::find_script_layer_file( $base . '-' . $hash . '.json' );
+						$package = null === $path ? array() : self::read_script_messages( $path );
+					}
+					$site        = self::script_site_messages( $base . '-' . $hash . '.json' );
+					$site_header = $site[''] ?? null;
+					unset( $site[''] );
 				}
 				$overlay = ( $package ?: array() ) + self::layer_messages( '%s', $domain, $locale, $core );
 				$custom  = self::layer_messages( 'custom/%s', $domain, $locale, $overlay + $core );
-				if ( ! $own && ! $overlay && ! $custom ) {
+				if ( ! $own && ! $overlay && ! $custom && ! $site ) {
 					return $translations;
 				}
-				$merged = $custom + $overlay + $core;
+				$merged = $site + $custom + $overlay + $core;
 				if ( array_key_exists( '', $core ) ) {
 					$merged[''] = $core[''];
+				} elseif ( ( $is_site || $site ) && ! isset( $merged[''] ) ) {
+					// core's inline code starts with localeData[""].domain = ...: never print a site file's keys without a Jed header.
+					$header     = $site_header;
+					$merged[''] = $header instanceof \stdClass ? $header : (object) array( 'domain' => 'messages' );
 				}
 				$decoded->locale_data->{$key} = (object) $merged;
 				$encoded                     = wp_json_encode( $decoded, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP );
@@ -609,11 +636,12 @@ final class Babilim_Loader {
 	 * The first readable package file for the validated script filename.
 	 *
 	 * @param string $filename Script catalog filename.
+	 * @param string $layer    '' for Babilim's own directories, 'custom/' for the site's.
 	 * @return string|null
 	 */
-	private static function find_script_layer_file( string $filename ): ?string {
+	private static function find_script_layer_file( string $filename, string $layer = '' ): ?string {
 		foreach ( self::KINDS as $kind ) {
-			$candidate = Babilim_Paths::dir( $kind ) . '/' . $filename;
+			$candidate = Babilim_Paths::dir( $layer . $kind ) . '/' . $filename;
 			if ( self::probe_is_readable( $candidate ) ) {
 				return $candidate;
 			}
@@ -648,6 +676,25 @@ final class Babilim_Loader {
 			}
 		}
 		return $messages;
+	}
+
+	/**
+	 * The site's own messages for one script (custom/{kind}/{domain}-{locale}-{md5}.json),
+	 * read once per request; every key of it applies to that script only.
+	 *
+	 * @param string $filename Script catalog filename.
+	 * @return array<int|string,mixed>
+	 */
+	private static function script_site_messages( string $filename ): array {
+		$out = array();
+		foreach ( self::KINDS as $kind ) {
+			$path = Babilim_Paths::dir( 'custom/' . $kind ) . '/' . $filename;
+			if ( ! isset( self::$messages_cache[ $path ] ) ) {
+				self::$messages_cache[ $path ] = self::probe_is_readable( $path ) ? ( self::read_script_messages( $path ) ?: array() ) : array();
+			}
+			$out += self::$messages_cache[ $path ];
+		}
+		return $out;
 	}
 
 	/** Whether core is trying to read a candidate from our own tree. */

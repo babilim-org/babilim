@@ -45,45 +45,18 @@ final class Babilim_Editor_Rest {
 	 * `rest_api_init` callback.
 	 */
 	public function register(): void {
-		// Checks are core JSON Schema keywords (enum, pattern, min/max): core validates them before any
-		// callback runs and OPTIONS publishes them. `\z`, not `$`: a trailing newline must not pass.
+		// Core validates these JSON Schema keywords before dispatching the route callback.
+		// OPTIONS exposes them to clients.
+		$props        = Babilim_Editor_Schema::props();
+		$defaults     = Babilim_Editor_Schema::DEFAULTS;
 		$scope        = array(
-			'kind'   => array(
-				'required' => true,
-				'type'     => 'string',
-				'enum'     => array( 'plugin', 'theme' ),
-			),
-			'slug'   => array(
-				'required' => true,
-				'type'     => 'string',
-				'pattern'  => '^[A-Za-z0-9_-]+\z',
-			),
-			'domain' => array(
-				'required' => false,
-				'type'     => 'string',
-				'default'  => '',
-				'pattern'  => '^[A-Za-z0-9_-]*\z',
-			),
-			'locale' => array(
-				'required' => true,
-				'type'     => 'string',
-				'pattern'  => '^[A-Za-z0-9_@-]+\z',
-			),
+			'kind'   => array( 'required' => true ) + $props['kind'],
+			'slug'   => array( 'required' => true ) + $props['slug'],
+			'domain' => array( 'required' => false, 'default' => $defaults['domain'] ) + $props['domain'],
+			'locale' => array( 'required' => true ) + $props['locale'],
 		);
-		$ref          = array(
-			'required' => true,
-			'type'     => 'string',
-			'pattern'  => '^[0-9a-f]{64}\z',
-		);
-		$msgstr       = array(
-			'required'          => true,
-			'type'              => 'array',
-			'minItems'          => 1,
-			'maxItems'          => 6,
-			'items'             => array(
-				'type'      => 'string',
-				'maxLength' => 65535,
-			),
+		$ref          = array( 'required' => true ) + $props['ref'];
+		$msgstr       = array( 'required' => true ) + $props['msgstr'] + array(
 			// A sanitize_callback replaces core's default parse (which would validate the schema), so validation is asked for explicitly.
 			// Core's array check turns a plain string into a list (wp_parse_list) and passes it, while the sanitizer below would store the whole string as one form: only a real array may reach the schema check.
 			'validate_callback' => static function ( $v, $request, $key ) {
@@ -94,48 +67,23 @@ final class Babilim_Editor_Rest {
 				return array_values( array_map( 'strval', (array) $v ) );
 			},
 		);
+		$optional_ref = array(
+			'required' => false,
+			'type'     => 'string',
+			'default'  => '',
+			'pattern'  => '^([0-9a-f]{64})?(?![\s\S])',
+		);
 		$list         = array(
-			'filter' => array(
-				'required' => false,
-				'type'     => 'string',
-				'default'  => 'all',
-				'enum'     => Babilim_Editor::FILTERS,
-			),
-			'source' => array(
-				'required' => false,
-				'type'     => 'string',
-				'default'  => '',
-				'enum'     => array_merge( array( '' ), Babilim_Editor::SOURCES ),
-			),
-			'sort'   => array(
-				'required' => false,
-				'type'     => 'string',
-				'default'  => 'default',
-				'enum'     => Babilim_Editor::SORTS,
-			),
-			'search' => array(
-				'required'          => false,
-				'type'              => 'string',
-				'default'           => '',
-				'maxLength'         => 200,
+			'filter' => array( 'required' => false, 'default' => $defaults['filter'] ) + $props['filter'],
+			'source' => array( 'required' => false, 'default' => $defaults['source'] ) + $props['source'],
+			'sort'   => array( 'required' => false, 'default' => $defaults['sort'] ) + $props['sort'],
+			'search' => array( 'required' => false, 'default' => $defaults['search'] ) + $props['search'] + array(
 				'validate_callback' => 'rest_validate_request_arg',
 				'sanitize_callback' => array( __CLASS__, 'clean' ),
 			),
-			'page'   => array(
-				'required' => false,
-				'type'     => 'integer',
-				'default'  => 1,
-				'minimum'  => 1,
-				'maximum'  => 999999,
-			),
-			'ref'    => array(
-				'required' => false,
-				'type'     => 'string',
-				'default'  => '',
-				'pattern'  => '^([0-9a-f]{64})?\z',
-			),
+			'page'   => array( 'required' => false, 'default' => $defaults['page'] ) + $props['page'],
+			'ref'    => $optional_ref,
 		);
-		$optional_ref = $list['ref'];
 
 		$routes = array(
 			array( '/editor/strings', WP_REST_Server::READABLE, 'strings', $scope + $list ),

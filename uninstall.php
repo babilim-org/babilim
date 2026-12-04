@@ -204,6 +204,9 @@ if ( function_exists( 'delete_site_option' ) ) {
 	// not custom/ is kept.
 	delete_site_option( 'babilim_db_version' );
 	delete_site_option( 'babilim_overrides_dirty' );
+	delete_site_option( 'babilim_overrides_shared_migrated' );
+	delete_site_option( 'babilim_overrides_scripts_migrated' );
+	delete_site_option( 'babilim_overrides_script_versions' );
 }
 
 // -- The text-list "asked recently" markers (Babilim_Editor::list_pending_key()):

@@ -2,9 +2,9 @@
 Contributors: babilim
 Tags: translation, language pack, automatic translation, localization, i18n
 Requires at least: 6.6
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.2.3
+Stable tag: 2.3.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -30,6 +30,7 @@ Many translation plugins ask for your own AI API key, send each string to a gene
 * It keeps every term consistent across the whole plugin or theme.
 * It checks that placeholders, HTML tags and plural forms come through intact.
 * Each line is checked against the meaning of the original, not just its format.
+* Translations keep one form of address (formal or informal) and the same wording for recurring terms within each language.
 * A line that still fails is retried or left out, never shipped broken.
 
 No API key, no per-word bills.
@@ -67,7 +68,7 @@ Translations come from the Babilim translation service, which has a **free plan*
 
 = What is sent, and when? =
 
-Nothing until you press "Enable Babilim", not even on activation. After that, Babilim sends your site's URL, versions, languages and list of plugins and themes. Anything more is sent only when you act, or when you turn on error reports or edit sharing. "External services" below has the details, and "Disable Babilim" in Settings stops every request.
+Nothing until you press "Enable Babilim", not even on activation. After that, Babilim automatically sends site and translation status data. Reports, shared edits and source files are sent only when you act or when you turn on error reports or edit sharing. "External services" below has the details, and "Disable Babilim" in Settings stops every request.
 
 = Where do the translations come from? =
 
@@ -96,7 +97,7 @@ Use **Report translation** in the admin toolbar or **Report a problem** on the T
 
 == External services ==
 
-Babilim connects to its translation service, `https://api.babilim.org`, to find and download translations. Nothing is sent until you press "Enable Babilim". After that, the plugin shares your site's URL, its WordPress, PHP and Babilim versions, its languages, and the list of installed plugins and themes. Problem and error reports, shared edits, and code of a plugin or theme not on WordPress.org are sent only when you choose to, and are processed with AI models. No visitor data is collected. Payments are handled by Paddle on babilim.org.
+Babilim connects to its translation service, `https://api.babilim.org`, to find and download translations. Nothing is sent until you press "Enable Babilim". The plugin shares your site's URL, its WordPress, PHP and Babilim versions, its languages, and the list of installed plugins and themes. Syncs include the status of installed Babilim translations, any short diagnostic codes (never site or translated text), and the access token. Registration sends a public site key. Problem and error reports, shared edits, and code of a plugin or theme not on WordPress.org are sent only when you choose to, and are processed with AI models. No visitor data is collected. Payments are handled by Paddle on babilim.org.
 
 Terms of Service: https://babilim.org/terms/
 Privacy Policy: https://babilim.org/privacy/
@@ -112,6 +113,13 @@ Paddle Privacy Policy: https://www.paddle.com/legal/privacy
 
 == Changelog ==
 
+= 2.3.0 =
+* Babilim's own screens keep one form of address and consistent wording in each language.
+* On WordPress 6.9 and later, AI agents and other tools can read translations and set or switch off a single edit through the Abilities API. On sites with Novamira, they can also read a short guide to Babilim.
+* Plugins and themes that share a text domain are served from one translation file, so edits to each of them show.
+* Your JavaScript edits now reach each script that the plugin or theme's translation template or a translation file lists. A script listed under a different path than the file the site loads keeps the 2.2.3 behavior.
+* Finishing a source upload for a translation you had stopped turns automatic installs back on, and the list says when they are off.
+
 = 2.2.3 =
 * Fixed: each script now receives only its own translations, preventing memory exhaustion on block editor and checkout pages that load many scripts.
 
@@ -122,14 +130,12 @@ Paddle Privacy Policy: https://www.paddle.com/legal/privacy
 * Saving drafts on large plugins no longer holds up other Babilim tasks.
 * Safer Loco Translate imports with many files.
 
-= 2.2.0 =
-* New: import your custom translations from Loco Translate.
-* New: optionally share your edits with Babilim.
-* New: for a WordPress.org plugin or theme that ships no translation template, enable Babilim, then get its text list and edit it.
-
 Older versions are listed in changelog.txt.
 
 == Upgrade Notice ==
+
+= 2.3.0 =
+Your JavaScript edits now reach each script that the plugin or theme's translation template or a translation file lists. Other scripts keep the 2.2.3 behavior. No action needed.
 
 = 2.2.3 =
 Until a plugin or theme gets its next translation update, existing installs get Babilim JavaScript translations only for strings in WordPress.org or bundled catalogs. Your JavaScript edits show only if the script's WordPress.org, bundled, or updated Babilim catalog already contains that string.
@@ -145,6 +151,3 @@ Adds Loco Translate import, optional edit sharing and text lists for plugins and
 
 = 2.1.0 =
 New editor layout with drafts and one Save button; no action needed.
-
-= 2.0.0 =
-Adds a translation editor; no action needed.

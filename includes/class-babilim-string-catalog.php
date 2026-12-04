@@ -35,6 +35,9 @@ final class Babilim_String_Catalog {
 	/** Most source locations kept per string. */
 	private const REF_MAX = 20;
 
+	/** A `#:` location worth keeping: a relative file name, optional line number, nothing outside the component. */
+	private const REF_PATTERN = '#^(?!/)(?!.*\.\.)[A-Za-z0-9_./@+-]{1,200}(?::\d{1,7})?$#D';
+
 	/**
 	 * @var Babilim_Manifest
 	 */
@@ -71,6 +74,9 @@ final class Babilim_String_Catalog {
 	/** @var callable|null */
 	private $plural_header;
 
+	/** @var callable */
+	private $js_refs;
+
 	/** @var array<string,array> The last load() result of this request (one entry: a long run over many scopes holds one catalog), by component version, domain and locale. */
 	private $memo = array();
 
@@ -83,8 +89,9 @@ final class Babilim_String_Catalog {
 	 * @param callable         $language_dirs fn( array $component ): string[] -- the component's own translation directories, i.e. Babilim_Inventory::language_dirs().
 	 * @param callable|null    $string_list   fn( array $component ): ?array -- the fetched text list.
 	 * @param callable|null    $plural_header fn( string $path ): ?string -- the Plural-Forms header of a file $parse_entries just read; null: read the file for it.
+	 * @param callable|null    $js_refs       fn( string $path, array $wanted ): ?array -- see read_js_refs(); null: the real reader.
 	 */
-	public function __construct( Babilim_Manifest $manifest, callable $parse_entries, callable $read_po, callable $list_dir, callable $read_file, callable $language_dirs, ?callable $string_list = null, ?callable $plural_header = null ) {
+	public function __construct( Babilim_Manifest $manifest, callable $parse_entries, callable $read_po, callable $list_dir, callable $read_file, callable $language_dirs, ?callable $string_list = null, ?callable $plural_header = null, ?callable $js_refs = null ) {
 		$this->manifest      = $manifest;
 		$this->parse_entries = $parse_entries;
 		$this->read_po       = $read_po;
@@ -93,6 +100,7 @@ final class Babilim_String_Catalog {
 		$this->language_dirs = $language_dirs;
 		$this->string_list   = $string_list;
 		$this->plural_header = $plural_header;
+		$this->js_refs       = $js_refs ?? array( self::class, 'read_js_refs' );
 	}
 
 	/**
@@ -106,12 +114,6 @@ final class Babilim_String_Catalog {
 	 */
 	public static function read_po( string $path ): array {
 		try {
-			if ( ! class_exists( 'PO', false ) && defined( 'WPINC' ) && is_file( ABSPATH . WPINC . '/pomo/po.php' ) ) {
-				require_once ABSPATH . WPINC . '/pomo/po.php';
-			}
-			if ( ! class_exists( 'PO', false ) ) {
-				return array();
-			}
 			// Keep normalized rows directly in the parser's keyed map. Core still
 			// handles syntax, headers and duplicate keys, but entries are projected
 			// as they arrive so their objects are not kept for a second full pass.
@@ -135,39 +137,15 @@ final class Babilim_String_Catalog {
 					'flags'        => array_map( 'trim', (array) $entry->flags ),
 				);
 			};
-			$po = new class( $project ) extends PO {
-				/** @var Closure */
-				private $project;
-
-				public function __construct( Closure $project ) {
-					$this->project = $project;
-				}
-
-				/** @return array<array|Translation_Entry> Projected rows or entries inserted by core. */
-				public function imported_entries(): array {
-					return $this->entries;
-				}
-
-				public function add_entry( $entry ) {
-					if ( is_array( $entry ) ) {
-						$entry = new Translation_Entry( $entry );
-					}
-					$key = $entry->key();
-					if ( false === $key ) {
-						return false;
-					}
-					$this->entries[ $key ] = ( $this->project )( $entry );
-					return true;
-				}
-			};
-			if ( true !== $po->import_from_file( $path ) ) {
+			$po = self::import( $path, $project );
+			if ( null === $po ) {
 				return array();
 			}
 			/** @var list<array{msgctxt:string,msgid:string,msgid_plural:string,msgstr:string[],comments:string[],references:string[],flags:string[]}> $rows */
 			$rows = array();
-			if ( array() !== $po->headers ) {
+			if ( array() !== $po['headers'] ) {
 				$block = '';
-				foreach ( $po->headers as $name => $value ) {
+				foreach ( $po['headers'] as $name => $value ) {
 					$block .= $name . ': ' . $value . "\n";
 				}
 				$rows[] = array(
@@ -181,13 +159,157 @@ final class Babilim_String_Catalog {
 				);
 			}
 			// Core may populate entries through a different insertion method.
-			foreach ( $po->imported_entries() as $entry ) {
+			foreach ( $po['entries'] as $entry ) {
 				$rows[] = $entry instanceof Translation_Entry ? $project( $entry ) : $entry;
 			}
 			return $rows;
 		} catch ( \Throwable $e ) {
 			return array();
 		}
+	}
+
+	/**
+	 * Parses a `.po`/`.pot` with core's pomo `PO` class, handing each entry to
+	 * $project as it arrives (the projected value is what is kept).
+	 *
+	 * @param string  $path    Absolute path.
+	 * @param Closure $project fn( Translation_Entry ): mixed.
+	 * @return array{headers:array,entries:array}|null Null when pomo is not loaded or the file could not be read or parsed.
+	 */
+	private static function import( string $path, Closure $project ): ?array {
+		if ( ! class_exists( 'PO', false ) && defined( 'WPINC' ) && is_file( ABSPATH . WPINC . '/pomo/po.php' ) ) {
+			require_once ABSPATH . WPINC . '/pomo/po.php';
+		}
+		if ( ! class_exists( 'PO', false ) ) {
+			return null;
+		}
+		$po = new class( $project ) extends PO {
+			/** @var Closure */
+			private $project;
+
+			public function __construct( Closure $project ) {
+				$this->project = $project;
+			}
+
+			/** @return array<mixed> Projected rows or entries inserted by core. */
+			public function imported_entries(): array {
+				return $this->entries;
+			}
+
+			public function add_entry( $entry ) {
+				if ( is_array( $entry ) ) {
+					$entry = new Translation_Entry( $entry );
+				}
+				$key = $entry->key();
+				if ( false === $key ) {
+					return false;
+				}
+				$this->entries[ $key ] = ( $this->project )( $entry );
+				return true;
+			}
+		};
+		// A file with nothing in it is a complete, empty read. Core answers false for it (and for a bare
+		// empty header also warns), so it is looked at first, whatever its size; the look stops at the first
+		// line that has content, so a real template costs one line of reading.
+		if ( self::has_no_content( $path ) ) {
+			return array( 'headers' => array(), 'entries' => array() );
+		}
+		if ( true !== $po->import_from_file( $path ) ) {
+			return null;
+		}
+		return array( 'headers' => $po->headers, 'entries' => $po->imported_entries() );
+	}
+
+	/**
+	 * Whether a readable file holds nothing but blank and comment lines.
+	 *
+	 * @param string $path Absolute path.
+	 */
+	private static function has_no_content( string $path ): bool {
+		if ( ! is_file( $path ) || ! is_readable( $path ) ) {
+			return false;
+		}
+		// A BOM, comments and blank lines are nothing; so is the empty header entry (msgid "" then msgstr "").
+		$lines = array();
+		$first = true;
+		foreach ( new SplFileObject( $path, 'rb' ) as $line ) {
+			$line = (string) $line;
+			if ( $first ) {
+				$line  = (string) preg_replace( '/^\xEF\xBB\xBF/', '', $line );
+				$first = false;
+			}
+			$line = trim( $line );
+			if ( '' === $line || '#' === $line[0] ) {
+				continue;
+			}
+			$lines[] = (string) preg_replace( '/\s+/', ' ', $line );
+			if ( count( $lines ) > 2 ) {
+				return false;
+			}
+		}
+		return array() === $lines || array( 'msgid ""', 'msgstr ""' ) === $lines;
+	}
+
+	/**
+	 * Every JS source of the wanted strings in one `.po`/`.pot`, in full (no
+	 * REF_MAX cut), only for the keys asked for so a big file keeps little.
+	 *
+	 * @param string                  $path   Absolute path.
+	 * @param array<int|string,mixed> $wanted Keys (`ctx EOT msgid`, or the msgid) as array keys.
+	 * @return array<string,string[]>|null json_key => JS paths; null when the file could not be read or parsed (not the same as no references).
+	 */
+	public static function read_js_refs( string $path, array $wanted ): ?array {
+		try {
+			$project = static function ( Translation_Entry $entry ) use ( $wanted ): ?array {
+				$key = '' === (string) $entry->context ? (string) $entry->singular : $entry->context . "\x04" . $entry->singular;
+				if ( ! isset( $wanted[ $key ] ) ) {
+					return null;
+				}
+				$js = array();
+				foreach ( (array) $entry->references as $ref ) {
+					$one = self::js_path( (string) $ref );
+					if ( null !== $one ) {
+						$js[ $one ] = true;
+					}
+				}
+				return array() === $js ? null : array( $key, array_map( 'strval', array_keys( $js ) ) );
+			};
+			$po = self::import( $path, $project );
+			if ( null === $po ) {
+				return null;
+			}
+			$out = array();
+			foreach ( $po['entries'] as $entry ) {
+				if ( $entry instanceof Translation_Entry ) {
+					$entry = $project( $entry );
+				}
+				if ( is_array( $entry ) ) {
+					$out[ (string) $entry[0] ] = $entry[1];
+				}
+			}
+			return $out;
+		} catch ( \Throwable $e ) {
+			return null;
+		}
+	}
+
+	/**
+	 * The script a `#:` location names, as core's load_script_textdomain()
+	 * and `wp i18n make-json` name it: the relative path without the line
+	 * number, `.min.js` read as `.js`. Null for anything else, or a path
+	 * that points outside the component.
+	 *
+	 * @param string $ref One `#:` location.
+	 */
+	private static function js_path( string $ref ): ?string {
+		if ( 1 !== preg_match( self::REF_PATTERN, $ref ) ) {
+			return null;
+		}
+		$path = (string) preg_replace( '/:\d+$/D', '', $ref );
+		if ( ! str_ends_with( $path, '.js' ) ) {
+			return null;
+		}
+		return str_ends_with( $path, '.min.js' ) ? substr( $path, 0, -7 ) . '.js' : $path;
 	}
 
 	/**
@@ -201,7 +323,7 @@ final class Babilim_String_Catalog {
 	private static function references( $list ): array {
 		$out = array();
 		foreach ( (array) $list as $ref ) {
-			if ( 1 === preg_match( '#^(?!/)(?!.*\.\.)[A-Za-z0-9_./@+-]{1,200}(?::\d{1,7})?$#D', (string) $ref ) ) {
+			if ( 1 === preg_match( self::REF_PATTERN, (string) $ref ) ) {
 				$out[] = (string) $ref;
 				if ( count( $out ) >= self::REF_MAX ) {
 					break;
@@ -239,11 +361,24 @@ final class Babilim_String_Catalog {
 			'list_unavailable' => false,
 		);
 
+		$src = $this->sources( $component, $domain, $locale );
+		if ( null === $src ) {
+			return $empty;
+		}
+		return $this->merge( array_merge( $src['layers'], $src['bundled'] ), $src['has_pack'], $src['build_id'], array() !== $src['bundled'], $src['record'], $component, $domain, $empty );
+	}
+
+	/**
+	 * Every file that can supply this component's strings, in priority order.
+	 *
+	 * @return array{layers:array[],bundled:array[],has_pack:bool,build_id:string,record:array|null}|null Null for an unsafe component, domain or locale.
+	 */
+	private function sources( array $component, string $domain, string $locale ): ?array {
 		$kind = (string) ( $component['kind'] ?? '' );
 		$slug = (string) ( $component['slug'] ?? '' );
 		if ( ! in_array( $kind, array( 'plugin', 'theme' ), true ) || ! Babilim_Paths::is_safe_name( $slug )
 			|| ! Babilim_Paths::is_safe_name( $domain ) || ! Babilim_Paths::is_safe_locale( $locale ) ) {
-			return $empty;
+			return null;
 		}
 
 		$dir_type = 'theme' === $kind ? 'themes' : 'plugins';
@@ -325,7 +460,50 @@ final class Babilim_String_Catalog {
 				}
 			}
 		}
-		return $this->merge( array_merge( $layers, $bundled ), $has_pack, $build_id, array() !== $bundled, $record, $component, $domain, $empty );
+		return array(
+			'layers'   => $layers,
+			'bundled'  => $bundled,
+			'has_pack' => $has_pack,
+			'build_id' => $build_id,
+			'record'   => is_array( $record ) ? $record : null,
+		);
+	}
+
+	/**
+	 * The scripts that use each of the given strings, from the component's
+	 * `.po`/`.pot` references (all of them, not the few the editor shows).
+	 * Reads only files; asks nothing of the service.
+	 *
+	 * @param array                   $component Component.
+	 * @param string                  $domain    Text domain.
+	 * @param string                  $locale    Locale code.
+	 * @param array<int|string,mixed> $keys      Wanted keys (`ctx EOT msgid`, or the msgid) as array keys.
+	 * @return array<string,string[]>|null json_key => sorted `.js` paths (a string without any is absent); null when any template or translation file could not be read, so the answer may be short.
+	 */
+	public function script_refs( array $component, string $domain, string $locale, array $keys ): ?array {
+		$src = $this->sources( $component, $domain, $locale );
+		if ( null === $src ) {
+			return null;
+		}
+		$out = array();
+		foreach ( array_merge( $src['layers'], $src['bundled'] ) as $file ) {
+			if ( 'po' !== $file[2] && 'pot' !== $file[2] ) {
+				continue;
+			}
+			$found = call_user_func( $this->js_refs, $file[1], $keys );
+			if ( ! is_array( $found ) ) {
+				return null;
+			}
+			foreach ( $found as $key => $paths ) {
+				$out[ $key ] = array_merge( $out[ $key ] ?? array(), $paths );
+			}
+		}
+		foreach ( $out as $key => $paths ) {
+			$paths = array_unique( $paths );
+			sort( $paths, SORT_STRING );
+			$out[ $key ] = $paths;
+		}
+		return $out;
 	}
 
 	/** Yields one parsed layer at a time so the merge only holds one input. */

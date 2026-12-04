@@ -2312,15 +2312,10 @@ final class Babilim_Admin {
 	 */
 	public function rating_footer_text( $text ) {
 		$current = self::current_hook_suffix();
-		$own     = array_filter( array( $this->menu_hook_suffix, $this->settings_hook_suffix ), static fn( $v ) => '' !== $v );
-		if ( '' === $current || ! in_array( $current, $own, true ) ) {
+		if ( '' === $current || ! in_array( $current, array( $this->menu_hook_suffix, $this->settings_hook_suffix ), true ) ) {
 			return $text;
 		}
-		return '<span id="babilim-rating-footer">' . sprintf(
-			'<a href="%1$s" target="_blank" rel="noopener noreferrer">%2$s</a>',
-			esc_url( self::RATING_URL ),
-			esc_html__( 'Enjoying Babilim? Please leave a rating on WordPress.org.', 'babilim' )
-		) . '</span>';
+		return '<span id="babilim-rating-footer">' . self::rating_link( __( 'Enjoying Babilim? Please leave a rating on WordPress.org.', 'babilim' ) ) . '</span>';
 	}
 
 	/**
@@ -2335,12 +2330,18 @@ final class Babilim_Admin {
 		if ( ! is_array( $links ) || plugin_basename( BABILIM_FILE ) !== $file ) {
 			return $links;
 		}
-		$links[] = sprintf(
-			'<a href="%1$s" target="_blank" rel="noopener noreferrer">%2$s</a>',
-			esc_url( self::RATING_URL ),
-			esc_html__( 'Rate Babilim', 'babilim' )
-		);
+		$links[] = self::rating_link( __( 'Rate Babilim', 'babilim' ) );
 		return $links;
+	}
+
+	private static function rating_link( string $label ): string {
+		return sprintf(
+			'<a href="%1$s" target="_blank" rel="noopener noreferrer">%2$s<span class="screen-reader-text"> %3$s</span></a>',
+			esc_url( self::RATING_URL ),
+			esc_html( $label ),
+			/* translators: Hidden accessibility text. */
+			esc_html__( '(opens in a new tab)', 'babilim' )
+		);
 	}
 
 	/**
@@ -2354,8 +2355,7 @@ final class Babilim_Admin {
 		if ( '' === $current ) {
 			return false;
 		}
-		$own = array_filter( array( $this->menu_hook_suffix, $this->settings_hook_suffix ), static fn( $v ) => '' !== $v );
-		return in_array( $current, array_merge( array( 'index.php', 'plugins.php' ), $own ), true );
+		return in_array( $current, array( 'index.php', 'plugins.php', $this->menu_hook_suffix, $this->settings_hook_suffix ), true );
 	}
 
 	/**

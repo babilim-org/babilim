@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Babilim – Auto Translation & Language Packs
  * Description:       Auto-translate every plugin and theme on your site, then fine-tune any line in a fast built-in editor. Your edits survive updates.
- * Version:           2.2.3
+ * Version:           2.3.0
  * Requires at least: 6.6
  * Requires PHP:      7.4
  * Author:            Babilim
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 if ( ! defined( 'BABILIM_VERSION' ) ) {
-	define( 'BABILIM_VERSION', '2.2.3' );
+	define( 'BABILIM_VERSION', '2.3.0' );
 }
 
 if ( ! defined( 'BABILIM_FILE' ) ) {
@@ -101,6 +101,12 @@ require_once BABILIM_DIR . 'includes/class-babilim.php';
  */
 Babilim_Loader::register();
 
+add_filter( 'novamira_skill_lookup_sources', array( 'Babilim_Novamira', 'add_source' ) );
+if ( function_exists( 'wp_register_ability' ) ) {
+	add_action( 'wp_abilities_api_categories_init', array( 'Babilim_Abilities', 'register_category' ) );
+	add_action( 'wp_abilities_api_init', array( 'Babilim_Abilities', 'register' ) );
+	add_filter( 'wp_ability_validate_input', array( 'Babilim_Abilities', 'validate_input' ), 10, 3 );
+}
 add_action( 'plugins_loaded', 'babilim_bootstrap' );
 
 /**

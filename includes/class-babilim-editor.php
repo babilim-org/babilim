@@ -493,40 +493,61 @@ final class Babilim_Editor {
 
 	/**
 	 * Saves a translation at once: checks it, writes one row per plural form
-	 * and rebuilds the files. A text that fails the checks is kept as a draft.
-	 * No route or screen calls this any more (the editor drafts and publish()
-	 * makes them live); it stays as the single-string entry the rule tests use.
-	 *
-	 * @internal Kept for the rule tests; not part of the editor's public surface.
+	 * and rebuilds the files under the manifest lock. Existing custom files
+	 * are imported first. Pass false to leave unpublished drafts untouched.
 	 *
 	 * @param array    $scope  Scope.
 	 * @param string   $ref    String reference.
 	 * @param string[] $msgstr Forms.
-	 * @return Babilim_Result Ok with `live` and `reason`; or error `check_failed` with `problems`.
+	 * @param bool     $drafts Whether to read drafts and keep a failed check as a draft.
+	 * @return Babilim_Result Ok with `live` and `reason`, or an error: `check_failed` with `problems`,
+	 *                        `unknown_string` for a missing, unused or pending-review string,
+	 *                        `not_saved` if the lock or row write fails, `no_table` or `unknown_component`.
 	 */
-	public function save( array $scope, string $ref, array $msgstr ): Babilim_Result {
-		$ctx = $this->context( $scope, $ref );
+	public function save( array $scope, string $ref, array $msgstr, bool $drafts = true ): Babilim_Result {
+		return $this->writer->locked( fn(): Babilim_Result => $this->save_locked( $scope, $ref, $msgstr, $drafts ) ) ?? $this->not_saved();
+	}
+
+	private function save_locked( array $scope, string $ref, array $msgstr, bool $drafts ): Babilim_Result {
+		if ( ! $this->overrides->ready() ) {
+			return $this->no_table();
+		}
+		$this->writer->adopt( $scope );
+		$L   = $this->load( $scope, $drafts );
+		$ctx = $this->context( $scope, $ref, $L );
 		if ( $ctx instanceof Babilim_Result ) {
 			return $ctx;
+		}
+		if ( self::hidden( $L, $ref ) ) {
+			return Babilim_Result::error( 'unknown_string', __( 'That string is not in this translation.', 'babilim' ) );
 		}
 		$msgstr = array_values( array_map( 'strval', $msgstr ) );
 		$old    = $ctx['saved'];
 
 		if ( array() !== $old && Babilim_Overrides::STATUS_OFF !== $old[0]['status'] && self::forms( $old ) === $msgstr ) {
-			$this->overrides->delete( $scope, $ref, true );
+			if ( $drafts ) {
+				$this->overrides->delete( $scope, $ref, true );
+			}
 			return $this->written( $scope, true );
 		}
 
 		$problems = Babilim_Override_Check::problems( $ctx['msgid'], $ctx['msgid_plural'], $msgstr, $ctx['nplurals'] );
 		if ( array() !== $problems ) {
-			$this->put_draft( $scope, $ref, $ctx, $msgstr, $this->by_ref( $this->overrides->rows( $scope, true ), $ref ) );
-			return Babilim_Result::error( 'check_failed', __( 'The translation did not pass the checks, so it was not saved. Your text is kept as a draft.', 'babilim' ), array( 'problems' => $problems ) );
+			if ( $drafts ) {
+				$this->put_draft( $scope, $ref, $ctx, $msgstr, $L['drafts'][ $ref ] ?? array() );
+			}
+			$message = $drafts
+				? __( 'The translation did not pass the checks, so it was not saved. Your text is kept as a draft.', 'babilim' )
+				: __( 'The translation did not pass the checks, so it was not saved.', 'babilim' );
+			return Babilim_Result::error( 'check_failed', $message, array( 'problems' => $problems ) );
 		}
 
 		if ( ! $this->commit( $scope, $ref, $ctx, $msgstr ) ) {
 			return $this->not_saved();
 		}
-		$this->overrides->delete( $scope, $ref, true );
+		if ( $drafts ) {
+			$this->overrides->delete( $scope, $ref, true );
+		}
 		return $this->written( $scope, false );
 	}
 
@@ -595,6 +616,41 @@ final class Babilim_Editor {
 	}
 
 	/**
+	 * Switches off the override for a string still in use and keeps its history.
+	 * Use remove() to delete text that is no longer used.
+	 *
+	 * @param array  $scope Scope.
+	 * @param string $ref   String reference.
+	 * @return Babilim_Result Ok with `live` and `reason`, or error `no_table`,
+	 *                        `unknown_component`, `unknown_string` or `not_saved`.
+	 */
+	public function restore( array $scope, string $ref ): Babilim_Result {
+		return $this->writer->locked( fn(): Babilim_Result => $this->restore_locked( $scope, $ref ) ) ?? $this->not_saved();
+	}
+
+	private function restore_locked( array $scope, string $ref ): Babilim_Result {
+		if ( ! $this->overrides->ready() ) {
+			return $this->no_table();
+		}
+		$this->writer->adopt( $scope );
+		$L = $this->load( $scope, false );
+		if ( null === $L['c'] ) {
+			return Babilim_Result::error( 'unknown_component', __( 'That plugin or theme is not installed.', 'babilim' ) );
+		}
+		if ( self::hidden( $L, $ref ) ) {
+			return Babilim_Result::error( 'unknown_string', __( 'That string is not in this translation.', 'babilim' ) );
+		}
+		$old = $L['saved'][ $ref ] ?? array();
+		if ( array() === self::active( $old ) ) {
+			return $this->written( $scope, true );
+		}
+		if ( ! $this->store( $scope, $ref, $old, $this->switched_off( $old ) ) ) {
+			return $this->not_saved();
+		}
+		return $this->written( $scope, false );
+	}
+
+	/**
 	 * Strings that wait for a decision after an update, per component and
 	 * language (text domains added up). Only scopes with a review row are loaded.
 	 *
@@ -634,13 +690,14 @@ final class Babilim_Editor {
 	// -- internals ---------------------------------------------------------
 
 	/**
-	 * One catalog load and the two row reads (saved, drafts).
+	 * One catalog load and the row reads (saved, and optionally drafts).
 	 *
-	 * @param array $scope Scope.
+	 * @param array $scope  Scope.
+	 * @param bool  $drafts Whether to read draft rows.
 	 * @return array{c:?array,cat:array,entries:array,saved:array,drafts:array,nplurals:int,review:array,folded:array,orphan:array}
 	 */
-	private function load( array $scope ): array {
-		return $this->load_rows( $scope, $this->load_catalog( $scope ) );
+	private function load( array $scope, bool $drafts = true ): array {
+		return $this->load_rows( $scope, $this->load_catalog( $scope ), $drafts );
 	}
 
 	/** @return array{c:?array,cat:array,entries:array,nplurals:int} */
@@ -659,12 +716,12 @@ final class Babilim_Editor {
 	 * @param array{c:?array,cat:array,entries:array,nplurals:int} $catalog Catalog snapshot.
 	 * @return array{c:?array,cat:array,entries:array,saved:array,drafts:array,nplurals:int,review:array,folded:array,orphan:array}
 	 */
-	private function load_rows( array $scope, array $catalog ): array {
+	private function load_rows( array $scope, array $catalog, bool $drafts = true ): array {
 		$ready = $this->overrides->ready(); // No table: the catalog alone, no SELECT.
 		return $this->marks(
 			$catalog + array(
 				'saved'    => $ready ? $this->group( $this->overrides->rows( $scope ) ) : array(),
-				'drafts'   => $ready ? $this->group( $this->overrides->rows( $scope, true ) ) : array(),
+				'drafts'   => $ready && $drafts ? $this->group( $this->overrides->rows( $scope, true ) ) : array(),
 			)
 		);
 	}

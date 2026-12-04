@@ -19,7 +19,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * Builds the display/action model of one cell.
+ * Builds the display/action model of one cell, including components that
+ * bundle a Babilim translation and may still have a managed copy installed.
  */
 final class Babilim_Cell {
 

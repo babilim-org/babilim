@@ -73,7 +73,7 @@ final class Babilim_Translation_Header {
 	 */
 	private static function from_l10n_php( string $path, callable $read ): string {
 		$bytes = (string) call_user_func( $read, $path, 0, self::MAX_READ );
-		if ( 1 === preg_match( '/[\'"]messages[\'"]/', $bytes, $m, PREG_OFFSET_CAPTURE ) ) {
+		if ( 1 === preg_match( '/([\'"])messages\1\s*=>/', $bytes, $m, PREG_OFFSET_CAPTURE ) ) {
 			$bytes = substr( $bytes, 0, (int) $m[0][1] );
 		}
 		if ( 1 !== preg_match( '/[\'"]x-generator[\'"]\s*=>\s*[\'"]([^\'"\\\\]*)[\'"]/i', $bytes, $m ) ) {

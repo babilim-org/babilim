@@ -77,6 +77,7 @@ final class Babilim_Translations_Table extends WP_List_Table {
 	 * @return array[] Rows {kind, slug, name, version, text_domain, cells}, by name.
 	 */
 	public static function build_items( array $state, array $inventory_components, callable $manifest_record, bool $can_write ): array {
+		$skip = (array) get_option( Babilim_Sync_Installer::OPTION_SKIP, array() );
 		$installed = array();
 		foreach ( $inventory_components as $component ) {
 			$installed[ (string) ( $component['kind'] ?? '' ) . ':' . (string) ( $component['slug'] ?? '' ) ] = $component;
@@ -109,6 +110,11 @@ final class Babilim_Translations_Table extends WP_List_Table {
 				$has_update      = isset( $updates[ $key ] ) || ! empty( $entry['update_available'] );
 				$record           = $manifest_record( $kind, $slug, $locale );
 				$cells[ $locale ] = Babilim_Cell::from_entry( $entry, $locale, $has_update, $can_write, $record, (string) ( $info['version'] ?? '' ) );
+				if ( isset( $skip[ $key ] ) && ! $cells[ $locale ]['installed'] && in_array( $cells[ $locale ]['blocked_reason'], array( 'scheduled', 'translating' ), true ) ) {
+					$cells[ $locale ]['text'] = 'scheduled' === $cells[ $locale ]['blocked_reason']
+						? __( 'Translation is scheduled. Automatic installation is off.', 'babilim' )
+						: __( 'Translation is in progress. Automatic installation is off.', 'babilim' );
+				}
 				$cells[ $locale ]['has_other'] = false;
 				if ( in_array( $locale, $other, true ) ) {
 					$cells[ $locale ] = Babilim_Cell::with_other_translation( $cells[ $locale ] );

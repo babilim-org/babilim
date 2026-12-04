@@ -1521,9 +1521,9 @@ final class Babilim_Installer {
 		}
 		// The whole staged directory of a dropped build (this is what
 		// removes its `.po`) -- unless that build is still in history.
-		$kept_builds = array_column( $history, 'build_id' );
+		$kept_builds = array_map( 'strval', array_column( $history, 'build_id' ) );
 		foreach ( $pruned_dirs as $build_id => $dir ) {
-			if ( ! in_array( (string) $build_id, array_map( 'strval', $kept_builds ), true ) ) {
+			if ( ! in_array( (string) $build_id, $kept_builds, true ) ) {
 				self::remove_tree( $this->fs, $dir );
 			}
 		}
@@ -1669,7 +1669,9 @@ final class Babilim_Installer {
 	private function abort_finalize( array $renamed, array $backed_up, array $created_history_paths, array $created_scratch_paths ): void {
 		$this->rollback_renames( $renamed );
 		foreach ( array_reverse( $backed_up ) as list( $backup_path, $dest ) ) {
-			$this->fs->rename( $backup_path, $dest );
+			if ( $this->fs->rename( $backup_path, $dest ) ) {
+				self::invalidate_cache_for_file( $dest );
+			}
 		}
 		foreach ( $created_history_paths as $path ) {
 			$this->fs->delete( $path );
@@ -1772,7 +1774,9 @@ final class Babilim_Installer {
 	 */
 	private function rollback_renames( array $renamed ): void {
 		foreach ( array_reverse( $renamed ) as list( $dest, $staged_path ) ) {
-			$this->fs->rename( $dest, $staged_path );
+			if ( $this->fs->rename( $dest, $staged_path ) ) {
+				self::invalidate_cache_for_file( $dest );
+			}
 		}
 	}
 

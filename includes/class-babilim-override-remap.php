@@ -49,15 +49,20 @@ final class Babilim_Override_Remap {
 	 */
 	private $no_list = array();
 
+	/** @var callable|null fn( array $scope ): void -- called for each scope whose component changed version. */
+	private $on_version_change;
+
 	/**
 	 * @param Babilim_Overrides      $overrides  Override store.
 	 * @param Babilim_String_Catalog $catalog    String lists.
 	 * @param callable               $components fn(): array -- Babilim_Inventory::components().
+	 * @param callable|null          $on_version_change fn( array $scope, string $version ): void -- the scripts that use a string can move with a new version, so the generated files are queued for a rebuild.
 	 */
-	public function __construct( Babilim_Overrides $overrides, Babilim_String_Catalog $catalog, callable $components ) {
-		$this->overrides  = $overrides;
-		$this->catalog    = $catalog;
-		$this->components = $components;
+	public function __construct( Babilim_Overrides $overrides, Babilim_String_Catalog $catalog, callable $components, ?callable $on_version_change = null ) {
+		$this->overrides         = $overrides;
+		$this->catalog           = $catalog;
+		$this->components        = $components;
+		$this->on_version_change = $on_version_change;
 	}
 
 	/**
@@ -86,6 +91,10 @@ final class Babilim_Override_Remap {
 		foreach ( $stale as $scope ) {
 			if ( '' === $this->run( $scope )['skipped'] ) {
 				++$done;
+			}
+			// Skipped or not (no current list, say), the component changed version: its scripts may have moved.
+			if ( null !== $this->on_version_change ) {
+				call_user_func( $this->on_version_change, $scope, $installed[ $scope['kind'] . '/' . $scope['slug'] ] );
 			}
 		}
 		return $done;

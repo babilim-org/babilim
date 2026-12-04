@@ -388,11 +388,17 @@ final class Babilim_Sync_Installer {
 				if ( ! $this->site->has_manifest_record( $kind, $slug, $locale ) ) {
 					continue;
 				}
+				try {
+					$result = $this->installer->remove( $kind, $slug, $locale );
+				} catch ( \Throwable $e ) {
+					$this->log_error( $e );
+					continue;
+				}
 				$done[] = array(
 					'kind'   => $kind,
 					'slug'   => $slug,
 					'locale' => $locale,
-					'result' => $this->installer->remove( $kind, $slug, $locale ),
+					'result' => $result,
 				);
 			}
 		}

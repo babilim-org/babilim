@@ -235,9 +235,7 @@ class Babilim {
 	private function __construct() {}
 
 	/**
-	 * Once per plugin version: drops this site's own upload staging
-	 * directory when an older version packaged it. Nothing else is
-	 * touched (see Babilim_Packager::sweep_legacy()).
+	 * Once per plugin version, clean up legacy state and prepare saved data.
 	 */
 	private function run_upgrade_cleanup(): void {
 		if ( ! function_exists( 'get_option' ) || BABILIM_VERSION === get_option( 'babilim_version' ) ) {
@@ -264,6 +262,13 @@ class Babilim {
 		try {
 			global $wpdb;
 			( new Babilim_Wpdb_Overrides( $wpdb ) )->upgrade();
+		} catch ( \Throwable $e ) {
+			$this->log_error( $e );
+		}
+		try {
+			$this->override_writer()->mark_shared();
+			// Per-script custom/ files: queue every saved scope once so retry_dirty() writes them.
+			$this->override_writer()->mark_all();
 		} catch ( \Throwable $e ) {
 			$this->log_error( $e );
 		}
@@ -426,8 +431,8 @@ class Babilim {
 	}
 
 	/**
-	 * Installs the builds the sync above just listed as updates for
-	 * already-installed locales, then the available ones for managed
+	 * Removes duplicates the component now bundles, installs the listed
+	 * updates for already-installed locales, then available builds for managed
 	 * languages with whatever is left of the per-run budget. Runs only
 	 * from the sync cron (never on a page load); the manual sync in
 	 * Settings reaches the same installer through Babilim_Admin. Never
@@ -840,6 +845,19 @@ class Babilim {
 	 * `babilim_remap_overrides` cron callback.
 	 */
 	public function run_remap(): void {
+		$this->remap_overrides();
+		try {
+			// Scopes queued by a version change (the scripts that use a string may have moved).
+			if ( array() !== (array) get_site_option( Babilim_Override_Writer::DIRTY_OPTION, array() ) ) {
+				$this->override_writer()->retry_dirty();
+			}
+		} catch ( \Throwable $e ) {
+			$this->log_error( $e );
+		}
+	}
+
+	/** Remaps saved overrides to the installed component versions (no rebuild). */
+	private function remap_overrides(): void {
 		try {
 			$this->override_remap()->run_all();
 		} catch ( \Throwable $e ) {
@@ -882,8 +900,11 @@ class Babilim {
 			$this->log_error( $e );
 		}
 		try {
-			$this->record_sweep_events( $this->default_index()->sweep_orphans() );
-			$this->default_index()->rebuild_all();
+			// With no managed files to sweep, do not create a root just to record an empty summary.
+			if ( $this->fs()->is_dir( Babilim_Paths::root() ) ) {
+				$this->record_sweep_events( $this->default_index()->sweep_orphans() );
+				$this->default_index()->rebuild_all();
+			}
 		} catch ( \Throwable $e ) {
 			$this->log_error( $e );
 		}
@@ -904,7 +925,20 @@ class Babilim {
 		} catch ( \Throwable $e ) {
 			$this->log_error( $e );
 		}
-		$this->run_remap();
+		// Remap only: the queue it adds to is retried once below, within one time budget.
+		$this->remap_overrides();
+		try {
+			// Retry queueing shared files if the version upgrade could not finish.
+			$this->override_writer()->mark_shared();
+			$this->override_writer()->mark_all();
+		} catch ( \Throwable $e ) {
+			$this->log_error( $e );
+		}
+		try {
+			$this->forget_script_versions();
+		} catch ( \Throwable $e ) {
+			$this->log_error( $e );
+		}
 		try {
 			// Scopes whose custom/ files could not be written earlier.
 			if ( array() !== (array) get_site_option( Babilim_Override_Writer::DIRTY_OPTION, array() ) ) {
@@ -1645,7 +1679,8 @@ class Babilim {
 			$this->override_remap = new Babilim_Override_Remap(
 				new Babilim_Wpdb_Overrides( $wpdb ),
 				$this->string_catalog(),
-				array( $this->inventory(), 'components' )
+				array( $this->inventory(), 'components' ),
+				array( $this, 'queue_scripts_after_version_change' )
 			);
 		}
 		return $this->override_remap;
@@ -1667,10 +1702,104 @@ class Babilim {
 				$this->manifest(),
 				array( $this, 'transform_mo_to_l10n_php' ),
 				array( $this, 'parse_entries' ),
-				array( $this, 'override_plural_header' )
+				array( $this, 'override_plural_header' ),
+				array( $this, 'override_script_refs' )
 			);
 		}
 		return $this->override_writer;
+	}
+
+	/**
+	 * Queues a scope's files for a rebuild once per component version: its
+	 * scripts may have moved with the new version. A scope the remap keeps
+	 * skipping (no current list yet) stays stale, so the version last queued
+	 * is remembered and the same version is not rewritten again.
+	 *
+	 * @param array  $scope   Scope.
+	 * @param string $version Installed component version.
+	 */
+	public function queue_scripts_after_version_change( array $scope, string $version ): void {
+		$key  = implode( '/', array( $scope['kind'] ?? '', $scope['slug'] ?? '', $scope['domain'] ?? '', $scope['locale'] ?? '' ) );
+		$seen = (array) get_site_option( Babilim_Override_Writer::SCRIPT_VERSIONS_OPTION, array() );
+		if ( ( $seen[ $key ] ?? null ) === $version ) {
+			return;
+		}
+		if ( $this->override_writer()->mark_dirty( $scope ) ) {
+			$seen[ $key ] = $version;
+			update_site_option( Babilim_Override_Writer::SCRIPT_VERSIONS_OPTION, $seen );
+		}
+	}
+
+	/**
+	 * Drops the version queue_scripts_after_version_change() remembered for
+	 * a scope that has no saved rows left or whose component is gone, so the
+	 * network option does not grow with every scope that ever existed.
+	 */
+	private function forget_script_versions(): void {
+		$seen = get_site_option( Babilim_Override_Writer::SCRIPT_VERSIONS_OPTION, array() );
+		if ( ! is_array( $seen ) || array() === $seen ) {
+			return;
+		}
+		global $wpdb;
+		$overrides = new Babilim_Wpdb_Overrides( $wpdb );
+		if ( ! $overrides->ready() ) {
+			return;
+		}
+		$installed = array();
+		foreach ( $this->inventory()->components() as $c ) {
+			$installed[ ( $c['kind'] ?? '' ) . '/' . ( $c['slug'] ?? '' ) ] = true;
+		}
+		$live = array();
+		foreach ( $overrides->scopes() as $s ) {
+			if ( isset( $installed[ $s['kind'] . '/' . $s['slug'] ] ) ) {
+				$live[ implode( '/', array( $s['kind'], $s['slug'], $s['domain'], $s['locale'] ) ) ] = true;
+			}
+		}
+		$keep = array_intersect_key( $seen, $live );
+		if ( count( $keep ) === count( $seen ) ) {
+			return;
+		}
+		if ( array() === $keep ) {
+			delete_site_option( Babilim_Override_Writer::SCRIPT_VERSIONS_OPTION );
+		} else {
+			update_site_option( Babilim_Override_Writer::SCRIPT_VERSIONS_OPTION, $keep );
+		}
+	}
+
+	/**
+	 * The scripts of each string for a scope's per-script custom/ files:
+	 * the references of every component that serves the file, read from its
+	 * `.po`/`.pot` (see Babilim_String_Catalog::script_refs()). Only called
+	 * while files are being written.
+	 *
+	 * @param array                   $scope Scope: kind, domain, locale.
+	 * @param string[]                $slugs Components with saved rows.
+	 * @param array<int|string,mixed> $keys  Wanted json keys as array keys.
+	 * @return array<string,string[]>|null Null when not read in full.
+	 */
+	public function override_script_refs( array $scope, array $slugs, array $keys ): ?array {
+		$out = array();
+		try {
+			$components = $this->inventory()->components();
+			foreach ( $slugs as $slug ) {
+				foreach ( $components as $component ) {
+					if ( ( $component['kind'] ?? null ) !== ( $scope['kind'] ?? '' ) || ( $component['slug'] ?? null ) !== $slug ) {
+						continue;
+					}
+					$found = $this->string_catalog()->script_refs( $component, (string) $scope['domain'], (string) $scope['locale'], $keys );
+					if ( null === $found ) {
+						return null;
+					}
+					foreach ( $found as $key => $paths ) {
+						$out[ $key ] = array_values( array_unique( array_merge( $out[ $key ] ?? array(), $paths ) ) );
+					}
+				}
+			}
+		} catch ( \Throwable $e ) {
+			$this->log_error( $e );
+			return null;
+		}
+		return $out;
 	}
 
 	/**

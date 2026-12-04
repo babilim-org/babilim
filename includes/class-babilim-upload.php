@@ -251,6 +251,7 @@ final class Babilim_Upload {
 		self::clear();
 		update_option( self::DONE_OPTION, (string) $p['upload_id'], false );
 		$this->mark( $p, 'queued', false );
+		Babilim_Sync_Installer::clear_skip( (string) $p['kind'], (string) $p['slug'], (string) $p['locale'] );
 		return $this->progress( $p, true );
 	}
 

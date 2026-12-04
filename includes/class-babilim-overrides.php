@@ -105,6 +105,13 @@ interface Babilim_Overrides {
 	public function scopes( string $status = '' ): array;
 
 	/**
+	 * Scopes with saved rows for one served file.
+	 *
+	 * @return array<int,array{kind:string,slug:string,domain:string,locale:string}>
+	 */
+	public function file_scopes( string $kind, string $domain, string $locale ): array;
+
+	/**
 	 * Each scope with each component_version its rows (not switched off) carry.
 	 *
 	 * @return array<int,array{kind:string,slug:string,domain:string,locale:string,component_version:string}>

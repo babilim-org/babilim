@@ -284,6 +284,16 @@ final class Babilim_Wpdb_Overrides implements Babilim_Overrides {
 		return self::scope_list( $found );
 	}
 
+	public function file_scopes( string $kind, string $domain, string $locale ): array {
+		$wpdb = $this->wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the plugin's own table.
+		$found = $wpdb->get_results(
+			$wpdb->prepare( 'SELECT DISTINCT kind, slug, domain, locale FROM %i WHERE is_draft = %d AND kind = %s AND domain = %s AND locale = %s', $this->table(), 0, $kind, $domain, $locale ),
+			'ARRAY_A'
+		);
+		return self::scope_list( $found );
+	}
+
 	public function scope_versions(): array {
 		$wpdb = $this->wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the plugin's own table.
