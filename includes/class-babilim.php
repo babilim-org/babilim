@@ -463,10 +463,10 @@ class Babilim {
 		foreach ( $outcomes as $outcome ) {
 			if ( $outcome['result']->is_error() ) {
 				$this->state()->record_client_event( 'install_failed', $outcome['kind'], $outcome['slug'], $outcome['locale'] );
-				// Quota, authorization, rate limits and verification are
-				// expected answers, not install errors.
-				if ( ! Babilim_Error_Reporter::is_excluded_code( (string) $outcome['result']->code() ) ) {
-					Babilim_Error_Reporter::for_site()->capture( 'install_failed', 'install', 'installer.commit' );
+				// Expected service answers are not install errors.
+				$code = (string) $outcome['result']->code();
+				if ( ! Babilim_Error_Reporter::is_excluded_code( $code ) ) {
+					Babilim_Error_Reporter::for_site()->capture( ...Babilim_Error_Catalog::install_failure( $code ) );
 				}
 			}
 		}

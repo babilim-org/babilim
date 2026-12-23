@@ -3666,6 +3666,7 @@ final class Babilim_Admin {
 		$html .= '<li>' . esc_html( sprintf( __( 'Babilim will upload these files from %1$s (version %2$s): every .php and .js file, every block.json file, and the readme.txt, readme.md, style.css and theme.json in its main folder. They are used to find the text that needs translating and to identify the plugin or theme.', 'babilim' ), $name, $version ) ) . '</li>';
 		$html .= '<li>' . esc_html__( 'Files with other names or extensions are not included, nor are the uploads, cache, logs, backup, data, vendor, node_modules and languages folders, hidden files, or files whose names match common secrets (wp-config*, .env*, *.sql, *.log, *.pem, *.key). Code files can still contain text or data you would not want to share; check them if you are unsure. The service removes the same kinds of files again on arrival.', 'babilim' ) . '</li>';
 		$html .= '<li>' . esc_html__( 'The upload is kept until you ask Babilim to delete it.', 'babilim' ) . '</li>';
+		/* translators: AI stands for artificial intelligence. AI models are machine-learning models that process text. Use the term familiar to general users in your language, and use it consistently in these three messages. */
 		$html .= '<li>' . esc_html__( 'It is stored by the service\'s hosting provider and processed by AI models to produce the translation.', 'babilim' ) . '</li>';
 		$html .= '<li>' . esc_html__( 'The original text and the translations made from it will be provided to other sites that install the same version.', 'babilim' ) . '</li>';
 		$html .= '<li>' . esc_html__( 'By continuing you confirm that you have the right to upload this component.', 'babilim' ) . '</li></ul>';
@@ -4127,6 +4128,7 @@ final class Babilim_Admin {
 			$html .= '<tr><th scope="row">' . esc_html__( 'Translation edits', 'babilim' ) . '</th><td>'
 				. '<input type="checkbox" id="' . $share . '" name="' . $share . '" aria-describedby="' . $share . '-description" ' . checked( '1', get_option( Babilim_Edit_Feedback::OPTION_SHARE, '0' ), false ) . ' /> '
 				. '<label for="' . $share . '">' . esc_html__( 'Share my edits with Babilim', 'babilim' ) . '</label>'
+				/* translators: AI stands for artificial intelligence. AI models are machine-learning models that process text. Use the term familiar to general users in your language, and use it consistently in these three messages. Here, build is the identifier for the specific language pack Babilim produced, not the plugin or theme version. */
 				. '<p class="description" id="' . $share . '-description">' . esc_html__( "When you change a translation that came from Babilim, your version is sent with the original text, Babilim's translation, the plugin or theme, the language and the build. Babilim processes it with AI models and may use it to improve that translation for every site. Off by default.", 'babilim' ) . '</p></td></tr>';
 		}
 
@@ -4520,6 +4522,7 @@ final class Babilim_Admin {
 			'field_build'   => __( 'Build', 'babilim' ),
 			'field_context' => __( 'String context', 'babilim' ),
 			'preview_intro' => __( 'These fields will be sent:', 'babilim' ),
+			/* translators: AI stands for artificial intelligence. AI models are machine-learning models that process text. Use the term familiar to general users in your language, and use it consistently in these three messages. */
 			'processed'     => __( 'Your report is processed automatically by AI models and may improve this translation for other sites.', 'babilim' ),
 			'send'          => __( 'Send report', 'babilim' ),
 			'back'          => __( 'Back', 'babilim' ),
@@ -5250,6 +5253,7 @@ final class Babilim_Admin {
 		$html .= '<p><label for="babilim-screen-path">' . esc_html__( 'Where you saw this (optional)', 'babilim' ) . '</label><br />'
 			. '<input type="text" id="babilim-screen-path" name="screen_path" size="60" maxlength="' . (int) Babilim_Contract_Limits::SCREEN_PATH . '" /></p>';
 
+		/* translators: AI stands for artificial intelligence. AI models are machine-learning models that process text. Use the term familiar to general users in your language, and use it consistently in these three messages. */
 		$html .= '<p>' . esc_html__( 'Your report is processed automatically by AI models and may improve this translation for other sites.', 'babilim' ) . '</p>';
 		$html .= '<p><button type="submit" class="button button-primary">' . esc_html( $rollback ? __( 'Roll back and send report', 'babilim' ) : __( 'Send report', 'babilim' ) ) . '</button></p>';
 		$html .= '</form></div>';

@@ -4,7 +4,7 @@ Tags: translation, language pack, automatic translation, localization, i18n
 Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.3.0
+Stable tag: 2.3.1
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -123,6 +123,10 @@ Paddle Privacy Policy: https://www.paddle.com/legal/privacy
 
 == Changelog ==
 
+= 2.3.1 =
+* Error reports, if turned on, name the exact step of a failed translation download or install.
+* Arabic screens use one term for AI models.
+
 = 2.3.0 =
 * Babilim's own screens keep one form of address and consistent wording in each language.
 * On WordPress 6.9 and later, AI agents and other tools can read translations and set or switch off a single edit through the Abilities API. On sites with Novamira, they can also read a short guide to Babilim.
@@ -136,13 +140,12 @@ Paddle Privacy Policy: https://www.paddle.com/legal/privacy
 = 2.2.2 =
 * The translation editor now opens large plugins such as WooCommerce on sites with a 256 MB memory limit.
 
-= 2.2.1 =
-* Saving drafts on large plugins no longer holds up other Babilim tasks.
-* Safer Loco Translate imports with many files.
-
 Older versions are listed in changelog.txt.
 
 == Upgrade Notice ==
+
+= 2.3.1 =
+Error reports, if you turned them on, name the exact step of a failed translation download or install. No action needed.
 
 = 2.3.0 =
 Your JavaScript edits now reach each script that the plugin or theme's translation template or a translation file lists. Other scripts keep the 2.2.3 behavior. No action needed.
